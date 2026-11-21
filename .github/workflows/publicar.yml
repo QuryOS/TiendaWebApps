@@ -1,0 +1,163 @@
+# Publica la tienda en GitHub Pages cada vez que subes algo al repositorio.
+#
+# Qué hace:
+#   1. Toma lo que haya en el repositorio.
+#   2. Si subiste uno o varios archivos .zip, los descomprime encima (así solo subes el zip).
+#   3. Lee las carpetas  apps/<nombre-de-la-app>/  y arma solo  apps/index.json.
+#   4. Publica el resultado.
+#
+# Una sola vez: en el repositorio ve a Settings > Pages > Build and deployment > Source
+# y elige "GitHub Actions".
+
+name: Publicar tienda
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Preparar el sitio
+        run: |
+          set -e
+          shopt -s dotglob nullglob
+          mkdir -p _site
+
+          # 1) Copiar todo el repositorio al sitio (menos .git, .github y los zips)
+          for f in ./*; do
+            case "$f" in ./_site|./.git|./.github) continue ;; esac
+            cp -a "$f" _site/
+          done
+          rm -f _site/*.zip
+
+          # 2) Descomprimir cada zip encima del sitio (en orden alfabético; el último gana)
+          for z in ./*.zip; do
+            echo "Descomprimiendo $z"
+            tmp=$(mktemp -d)
+            unzip -o -q "$z" -d "$tmp"
+            entries=("$tmp"/*)
+            if [ "${#entries[@]}" -eq 1 ] && [ -d "${entries[0]}" ]; then src="${entries[0]}"; else src="$tmp"; fi
+            cp -a "$src"/. _site/
+          done
+          rm -rf _site/__MACOSX
+
+          # 3) Leer las carpetas apps/<app>/ y generar apps/index.json
+          python3 - _site <<'PY'
+          import json, os, re, subprocess, sys, datetime
+
+          sitio = sys.argv[1] if len(sys.argv) > 1 else '_site'
+          carpeta_apps = os.path.join(sitio, 'apps')
+          EXT_IMG = ('png', 'jpg', 'jpeg', 'webp', 'svg', 'gif')
+          CLAVES_ICONO = {'icono', 'icon', 'logo'}
+          CLAVES_PORTADA = {'portada', 'cover', 'banner'}
+          CLAVES_CAPTURAS = {'capturas', 'capturas de pantalla', 'screenshots', 'shots', 'imagenes', 'imágenes', 'imagenes de referencia', 'imágenes de referencia'}
+
+          def es_ruta_propia(v):
+              return isinstance(v, str) and v.strip() and not re.match(r'^(https?:|data:|/|#)', v.strip(), re.I)
+
+          def buscar(d, nombres):
+              for n in nombres:
+                  for e in EXT_IMG:
+                      f = f'{n}.{e}'
+                      if os.path.isfile(os.path.join(d, f)):
+                          return f
+              return ''
+
+          def fecha_git(nombre):
+              try:
+                  r = subprocess.run(['git', 'log', '-1', '--format=%cs', '--', f'apps/{nombre}'], capture_output=True, text=True, timeout=20)
+                  return r.stdout.strip()
+              except Exception:
+                  return ''
+
+          apps = []
+          if os.path.isdir(carpeta_apps):
+              for nombre in sorted(os.listdir(carpeta_apps)):
+                  d = os.path.join(carpeta_apps, nombre)
+                  if not os.path.isdir(d) or nombre.startswith(('_', '.')):
+                      continue                       # las carpetas que empiezan con _ no se publican (plantillas)
+                  datos = {}
+                  jf = os.path.join(d, 'app.json')
+                  if os.path.isfile(jf):
+                      try:
+                          with open(jf, encoding='utf-8') as f:
+                              datos = json.load(f)
+                          if not isinstance(datos, dict):
+                              raise ValueError('el archivo debe ser un objeto { ... }')
+                      except Exception as e:
+                          print(f'::warning::apps/{nombre}/app.json no se pudo leer: {e}')
+                          continue
+                  claves = {re.sub(r'[\s_-]+', ' ', k.lower()).strip(): k for k in datos}
+                  def tiene(conj): return any(c in claves for c in conj)
+                  if not any(k in claves for k in ('nombre', 'name', 'titulo')):
+                      datos['nombre'] = re.sub(r'[-_]+', ' ', nombre).strip().title()
+                  for archivo, destino in (('descripcion.txt', 'descripcion'), ('novedades.txt', 'novedades')):
+                      p = os.path.join(d, archivo)
+                      if os.path.isfile(p) and destino not in claves:
+                          with open(p, encoding='utf-8') as f:
+                              datos[destino] = f.read().strip()
+                  # imágenes: rutas relativas a la carpeta de la app -> rutas del sitio
+                  for k in list(datos):
+                      kk = re.sub(r'[\s_-]+', ' ', k.lower()).strip()
+                      if kk in CLAVES_ICONO | CLAVES_PORTADA and es_ruta_propia(datos[k]):
+                          datos[k] = f'apps/{nombre}/{datos[k].strip().lstrip("./")}'
+                      elif kk in CLAVES_CAPTURAS and isinstance(datos[k], list):
+                          datos[k] = [f'apps/{nombre}/{v.strip().lstrip("./")}' if es_ruta_propia(v) else v for v in datos[k]]
+                  # imágenes automáticas
+                  if not tiene(CLAVES_ICONO):
+                      f = buscar(d, ['icono', 'icon', 'logo'])
+                      if f: datos['icono'] = f'apps/{nombre}/{f}'
+                  if not tiene(CLAVES_PORTADA):
+                      f = buscar(d, ['portada', 'cover', 'banner'])
+                      if f: datos['portada'] = f'apps/{nombre}/{f}'
+                  if not tiene(CLAVES_CAPTURAS):
+                      for sub in ('capturas', 'screenshots', 'shots'):
+                          sd = os.path.join(d, sub)
+                          if os.path.isdir(sd):
+                              lista = [f'apps/{nombre}/{sub}/{x}' for x in sorted(os.listdir(sd)) if x.lower().endswith(EXT_IMG)]
+                              if lista:
+                                  datos['capturas'] = lista
+                                  break
+                  if not tiene({'actualizada', 'actualizacion', 'fecha', 'updated'}):
+                      datos['actualizada'] = fecha_git(nombre) or datetime.date.today().isoformat()
+                  datos['id'] = datos.get('id') or nombre
+                  apps.append(datos)
+
+          os.makedirs(carpeta_apps, exist_ok=True)
+          with open(os.path.join(carpeta_apps, 'index.json'), 'w', encoding='utf-8') as f:
+              json.dump({'apps': apps}, f, ensure_ascii=False, indent=1)
+          print(f'Índice generado: {len(apps)} app(s) en apps/index.json')
+          PY
+
+      - name: Configurar Pages
+        uses: actions/configure-pages@v5
+
+      - name: Subir el sitio
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      - name: Publicar
+        id: deployment
+        uses: actions/deploy-pages@v4
+￼Enter
