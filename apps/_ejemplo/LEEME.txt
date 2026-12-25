@@ -1,0 +1,14 @@
+PLANTILLA DE UNA APP (esta carpeta NO se publica porque empieza con "_")
+
+Para agregar una app, copia esta carpeta dentro de "apps/" con el nombre de tu app
+(sin espacios, por ejemplo apps/mi-juego/) y cambia lo que necesites:
+
+  app.json        datos de la app (solo "nombre" y "enlace" son obligatorios)
+  descripcion.txt descripción larga (opcional)
+  novedades.txt   novedades (opcional)
+  icono.png       el icono (también sirve icon.png o logo.png)
+  portada.jpg     la portada horizontal (también cover.jpg o banner.jpg)
+  capturas/       carpeta con las capturas de pantalla (1.png, 2.png, 3.png...)
+
+Todo lo que pongas aquí aparece solo en la tienda: no hay que tocar nada más.
+Si no pones "actualizada", la tienda usa la fecha en que subiste la carpeta.

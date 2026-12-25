@@ -1,0 +1,10 @@
+{
+  "nombre": "Nombre de tu app",
+  "descripcion_corta": "Una línea que enganche (se ve en las tarjetas)",
+  "enlace": "https://tu-usuario.github.io/tu-app/",
+  "categoria": "Herramientas",
+  "etiquetas": ["palabra", "otra palabra", "sinónimo"],
+  "version": "1.0",
+  "actualizada": "2026-11-19",
+  "desarrollador": "Tu nombre"
+}
